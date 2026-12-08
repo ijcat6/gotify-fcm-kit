@@ -250,10 +250,12 @@ class MainActivity : AppCompatActivity() {
         if (appMap.isEmpty()) return emptyList()
 
         val sortedApps = appMap.entries.sortedWith(
-            compareBy>(
-                { recentOrder[it.key] ?: Int.MAX_VALUE },
-                { it.value.lowercase() }
-            )
+            Comparator { a, b ->
+                val orderA = recentOrder[a.key] ?: Int.MAX_VALUE
+                val orderB = recentOrder[b.key] ?: Int.MAX_VALUE
+                if (orderA != orderB) orderA.compareTo(orderB)
+                else a.value.lowercase().compareTo(b.value.lowercase())
+            }
         )
         return buildList(sortedApps.size + 1) {
             add(ALL_APPS to "全部")
