@@ -13,6 +13,12 @@ object Notifier {
     private val lock = Any()
     private val appNameCache = ConcurrentHashMap<Long, String>()
 
+    @Volatile
+    private var cacheLoaded = false
+
+    @Volatile
+    var onMessagesArrived: ((List<GotifyMessage>) -> Unit)? = null
+
     private const val CH_MIN = "gotify_p_min"
     private const val CH_LOW = "gotify_p_low"
     private const val CH_DEFAULT = "gotify_p_default"
@@ -21,13 +27,14 @@ object Notifier {
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channels = listOf(
-            NotificationChannel(CH_MIN, "静默通知 (优先级 0)", NotificationManager.IMPORTANCE_MIN),
-            NotificationChannel(CH_LOW, "低优先级 (1-3)", NotificationManager.IMPORTANCE_LOW),
-            NotificationChannel(CH_DEFAULT, "常规通知 (4-7)", NotificationManager.IMPORTANCE_DEFAULT),
-            NotificationChannel(CH_HIGH, "高优先级 (8-10)", NotificationManager.IMPORTANCE_HIGH)
+        nm.createNotificationChannels(
+            listOf(
+                NotificationChannel(CH_MIN, "静默通知 (优先级 0)", NotificationManager.IMPORTANCE_MIN),
+                NotificationChannel(CH_LOW, "低优先级 (1-3)", NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(CH_DEFAULT, "常规通知 (4-7)", NotificationManager.IMPORTANCE_DEFAULT),
+                NotificationChannel(CH_HIGH, "高优先级 (8-10)", NotificationManager.IMPORTANCE_HIGH)
+            )
         )
-        nm.createNotificationChannels(channels)
     }
 
     private fun channelForPriority(priority: Int): String = when {
@@ -37,10 +44,19 @@ object Notifier {
         else -> CH_HIGH
     }
 
-    fun updateAppNames(names: Map<Long, String>) {
+    fun ensureLocalCache(prefs: Prefs) {
+        if (!cacheLoaded) {
+            appNameCache.putAll(prefs.loadAppNames())
+            cacheLoaded = true
+        }
+    }
+
+    fun updateAppNames(prefs: Prefs, names: Map<Long, String>) {
         if (names.isNotEmpty()) {
             appNameCache.clear()
             appNameCache.putAll(names)
+            cacheLoaded = true
+            prefs.saveAppNames(names)
         }
     }
 
@@ -49,6 +65,7 @@ object Notifier {
     fun notifyNewMessages(context: Context, prefs: Prefs, fetchedDesc: List<GotifyMessage>) {
         if (fetchedDesc.isEmpty()) return
         ensureChannels(context)
+        ensureLocalCache(prefs)
 
         val toShow: List<GotifyMessage>
         synchronized(lock) {
@@ -62,16 +79,22 @@ object Notifier {
             prefs.lastMessageId = maxId
         }
 
+        // 仅当遇到本地缓存中不存在的新应用 ID 时才联网拉取应用表，冷启动常规省掉 1 次 HTTPS 请求
         if (toShow.any { it.appId > 0L && !appNameCache.containsKey(it.appId) }) {
-            runCatching { updateAppNames(GotifyApi.fetchAppNames(prefs)) }
+            runCatching { updateAppNames(prefs, GotifyApi.fetchAppNames(prefs)) }
+        }
+
+        // 若主界面正在前台显示，直接内存更新列表并跳过重复弹窗
+        onMessagesArrived?.let { callback ->
+            callback(toShow)
+            return
         }
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (toShow.size > 5) {
             val maxPrio = toShow.maxOf { it.priority }
-            val intent = Intent(context, MainActivity::class.java)
             val pi = PendingIntent.getActivity(
-                context, 0, intent,
+                context, 0, Intent(context, MainActivity::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val n = NotificationCompat.Builder(context, channelForPriority(maxPrio))
@@ -86,11 +109,10 @@ object Notifier {
         }
 
         toShow.forEach { msg ->
-            val targetIntent = if (msg.clickUrl != null) {
-                Intent(Intent.ACTION_VIEW, Uri.parse(msg.clickUrl))
-            } else {
-                Intent(context, MainActivity::class.java)
-            }
+            val targetIntent = msg.clickUrl?.let { raw ->
+                runCatching { Intent(Intent.ACTION_VIEW, Uri.parse(raw)) }.getOrNull()
+            } ?: Intent(context, MainActivity::class.java)
+
             val pi = PendingIntent.getActivity(
                 context, msg.id.toInt(), targetIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

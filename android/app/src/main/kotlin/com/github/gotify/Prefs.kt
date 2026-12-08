@@ -1,6 +1,8 @@
 package com.github.gotify
 
 import android.content.Context
+import androidx.appcompat.app.AppCompatDelegate
+import org.json.JSONObject
 
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("gotify_fcm_prefs", Context.MODE_PRIVATE)
@@ -21,9 +23,38 @@ class Prefs(context: Context) {
         get() = sp.getString("fcm_token", "") ?: ""
         set(value) = sp.edit().putString("fcm_token", value).apply()
 
+    var syncedFcmToken: String
+        get() = sp.getString("synced_fcm_token", "") ?: ""
+        set(value) = sp.edit().putString("synced_fcm_token", value).apply()
+
     var lastMessageId: Long
         get() = sp.getLong("last_message_id", 0L)
         set(value) = sp.edit().putLong("last_message_id", value).apply()
+
+    var themeMode: Int
+        get() = sp.getInt("theme_mode", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
+        set(value) = sp.edit().putInt("theme_mode", value).apply()
+
+    fun loadAppNames(): Map<Long, String> {
+        val raw = sp.getString("app_names_json", null) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val map = HashMap<Long, String>(obj.length())
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                k.toLongOrNull()?.let { map[it] = obj.optString(k, "") }
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveAppNames(names: Map<Long, String>) {
+        if (names.isEmpty()) return
+        val obj = JSONObject()
+        names.forEach { (id, name) -> obj.put(id.toString(), name) }
+        sp.edit().putString("app_names_json", obj.toString()).apply()
+    }
 
     fun isConfigured(): Boolean = gotifyUrl.isNotEmpty() && clientToken.isNotEmpty()
 }

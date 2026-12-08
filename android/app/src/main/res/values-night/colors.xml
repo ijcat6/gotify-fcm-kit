@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_page">#000000</color>
+    <color name="bg_surface">#121417</color>
+    <color name="bg_toolbar">#0B0D0F</color>
+    <color name="stroke_card">#22252A</color>
+    <color name="text_primary">#E8EAED</color>
+    <color name="text_secondary">#B0B6BF</color>
+    <color name="text_meta">#7D8590</color>
+    <color name="accent">#60A5FA</color>
+    <color name="prio_high">#F87171</color>
+    <color name="prio_default">#60A5FA</color>
+    <color name="prio_low">#34D399</color>
+    <color name="prio_min">#525866</color>
+</resources>
