@@ -19,6 +19,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -45,8 +46,16 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: Prefs
     private lateinit var swipeRefresh: SwipeRefreshLayout
+    private lateinit var recycler: RecyclerView
     private lateinit var emptyView: TextView
+    private lateinit var filterBar: HorizontalScrollView
+    private lateinit var filterContainer: LinearLayout
+    private lateinit var filterDivider: View
     private lateinit var adapter: MessageAdapter
+
+    private var allMessages: List<GotifyMessage> = emptyList()
+    private var selectedAppId: Long = ALL_APPS
+    private var renderedFilters: List<Pair<Long, String>> = emptyList()
 
     private val requestNotifPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -57,12 +66,14 @@ class MainActivity : AppCompatActivity() {
         AppCompatDelegate.setDefaultNightMode(prefs.themeMode)
         super.onCreate(savedInstanceState)
 
+        selectedAppId = savedInstanceState?.getLong(STATE_SELECTED_APP, ALL_APPS) ?: ALL_APPS
         Notifier.ensureChannels(this)
         Notifier.ensureLocalCache(prefs)
 
         val bgPage = ContextCompat.getColor(this, R.color.bg_page)
         val bgToolbar = ContextCompat.getColor(this, R.color.bg_toolbar)
         val bgSurface = ContextCompat.getColor(this, R.color.bg_surface)
+        val strokeCard = ContextCompat.getColor(this, R.color.stroke_card)
         val textPrimary = ContextCompat.getColor(this, R.color.text_primary)
         val textMeta = ContextCompat.getColor(this, R.color.text_meta)
         val accent = ContextCompat.getColor(this, R.color.accent)
@@ -81,7 +92,6 @@ class MainActivity : AppCompatActivity() {
             title = "Gotify"
             setTitleTextColor(textPrimary)
             setBackgroundColor(bgToolbar)
-            elevation = 1 * dp
             menu.add(0, 1, 0, "主题").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             menu.add(0, 2, 1, "同步").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             menu.add(0, 3, 2, "配置").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
@@ -95,12 +105,39 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        filterContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((10 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt())
+        }
+
+        filterBar = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            setBackgroundColor(bgToolbar)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            addView(filterContainer)
+        }
+
+        filterDivider = View(this).apply {
+            setBackgroundColor(strokeCard)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (1 * dp).toInt().coerceAtLeast(1)
+            )
+        }
+
         adapter = MessageAdapter(
             onClick = { msg -> openClickUrlIfAny(msg) },
             onLongClick = { msg -> showItemActions(msg) }
         )
 
-        val recycler = RecyclerView(this).apply {
+        recycler = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = this@MainActivity.adapter
             setHasFixedSize(true)
@@ -140,10 +177,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(toolbar)
+        root.addView(filterBar)
+        root.addView(filterDivider)
         root.addView(swipeRefresh)
         setContentView(root)
 
-        // 适配 Android 14/15 状态栏与手势导航条留白
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             toolbar.setPadding(0, bars.top, 0, 0)
@@ -158,6 +196,8 @@ class MainActivity : AppCompatActivity() {
             requestNotifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        rebuildFilterBar()
+
         if (!prefs.isConfigured()) {
             showConfigDialog()
         } else {
@@ -165,15 +205,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putLong(STATE_SELECTED_APP, selectedAppId)
+    }
+
     override fun onResume() {
         super.onResume()
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
         Notifier.onMessagesArrived = { incoming ->
             runOnUiSafe {
-                val merged = (incoming.reversed() + adapter.currentList)
+                allMessages = (incoming.reversed() + allMessages)
                     .distinctBy { it.id }
-                    .take(50)
-                submitList(merged)
+                    .take(FETCH_LIMIT)
+                rebuildFilterBar()
+                applyFilter()
             }
         }
         if (prefs.isConfigured()) {
@@ -192,9 +238,132 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun submitList(list: List<GotifyMessage>) {
-        adapter.submitList(list)
-        emptyView.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+    private fun buildFilterOptions(): List<Pair<Long, String>> {
+        val appMap = prefs.loadAppNames().toMutableMap()
+        val recentOrder = LinkedHashMap<Long, Int>()
+        allMessages.forEachIndexed { index, msg ->
+            if (msg.appId > 0L) {
+                recentOrder.putIfAbsent(msg.appId, index)
+                appMap.putIfAbsent(msg.appId, "App #${msg.appId}")
+            }
+        }
+        if (appMap.isEmpty()) return emptyList()
+
+        val sortedApps = appMap.entries.sortedWith(
+            compareBy>(
+                { recentOrder[it.key] ?: Int.MAX_VALUE },
+                { it.value.lowercase() }
+            )
+        )
+        return buildList(sortedApps.size + 1) {
+            add(ALL_APPS to "全部")
+            sortedApps.forEach { (id, name) ->
+                add(id to name.ifBlank { "App #$id" })
+            }
+        }
+    }
+
+    private fun rebuildFilterBar() {
+        val options = buildFilterOptions()
+        if (options.isEmpty()) {
+            filterBar.visibility = View.GONE
+            filterDivider.visibility = View.GONE
+            renderedFilters = emptyList()
+            selectedAppId = ALL_APPS
+            return
+        }
+        if (selectedAppId != ALL_APPS && options.none { it.first == selectedAppId }) {
+            selectedAppId = ALL_APPS
+        }
+
+        filterBar.visibility = View.VISIBLE
+        filterDivider.visibility = View.VISIBLE
+
+        if (options != renderedFilters) {
+            renderedFilters = options
+            filterContainer.removeAllViews()
+            val dp = resources.displayMetrics.density
+            options.forEach { (appId, label) ->
+                val chip = TextView(this).apply {
+                    tag = appId
+                    text = label
+                    textSize = 12.5f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    maxWidth = (128 * dp).toInt()
+                    gravity = Gravity.CENTER
+                    setPadding(
+                        (11 * dp).toInt(),
+                        (4.5f * dp).toInt(),
+                        (11 * dp).toInt(),
+                        (4.5f * dp).toInt()
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginEnd = (6 * dp).toInt()
+                    }
+                    setOnClickListener {
+                        if (selectedAppId != appId) {
+                            selectedAppId = appId
+                            updateFilterChipStyles()
+                            applyFilter(scrollToTop = true)
+                        } else if (adapter.itemCount > 0) {
+                            recycler.smoothScrollToPosition(0)
+                        }
+                    }
+                }
+                filterContainer.addView(chip)
+            }
+        }
+        updateFilterChipStyles()
+    }
+
+    private fun updateFilterChipStyles() {
+        val dp = resources.displayMetrics.density
+        val radius = 14 * dp
+        val strokeWidth = (1 * dp).toInt().coerceAtLeast(1)
+        val accent = ContextCompat.getColor(this, R.color.accent)
+        val selectedText = ContextCompat.getColor(this, R.color.bg_toolbar)
+        val bgSurface = ContextCompat.getColor(this, R.color.bg_surface)
+        val strokeCard = ContextCompat.getColor(this, R.color.stroke_card)
+        val textSecondary = ContextCompat.getColor(this, R.color.text_secondary)
+
+        for (i in 0 until filterContainer.childCount) {
+            val chip = filterContainer.getChildAt(i) as? TextView ?: continue
+            val selected = chip.tag == selectedAppId
+            chip.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+            chip.setTextColor(if (selected) selectedText else textSecondary)
+            chip.background = GradientDrawable().apply {
+                cornerRadius = radius
+                if (selected) {
+                    setColor(accent)
+                } else {
+                    setColor(bgSurface)
+                    setStroke(strokeWidth, strokeCard)
+                }
+            }
+        }
+    }
+
+    private fun applyFilter(scrollToTop: Boolean = false) {
+        val filtered = if (selectedAppId == ALL_APPS) {
+            allMessages
+        } else {
+            allMessages.filter { it.appId == selectedAppId }
+        }
+        adapter.submitList(filtered) {
+            if (scrollToTop && filtered.isNotEmpty()) {
+                recycler.scrollToPosition(0)
+            }
+        }
+        emptyView.text = if (selectedAppId == ALL_APPS) {
+            "暂无消息，下拉刷新或点击右上角配置"
+        } else {
+            "该应用暂无近期消息"
+        }
+        emptyView.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun loadMessages(refreshApps: Boolean) {
@@ -206,12 +375,14 @@ class MainActivity : AppCompatActivity() {
                         .getOrNull()
                         ?.let { Notifier.updateAppNames(prefs, it) }
                 }
-                val list = GotifyApi.fetchMessages(prefs, limit = 50)
+                val list = GotifyApi.fetchMessages(prefs, limit = FETCH_LIMIT)
                 list.maxOfOrNull { it.id }?.let { maxId ->
                     if (maxId > prefs.lastMessageId) prefs.lastMessageId = maxId
                 }
                 runOnUiSafe {
-                    submitList(list)
+                    allMessages = list
+                    rebuildFilterBar()
+                    applyFilter()
                     swipeRefresh.isRefreshing = false
                 }
             } catch (e: Exception) {
@@ -334,8 +505,12 @@ class MainActivity : AppCompatActivity() {
                     "删除此条消息" -> GotifyApi.io.execute {
                         val ok = runCatching { GotifyApi.deleteMessage(prefs, msg.id) }.getOrDefault(false)
                         runOnUiSafe {
-                            if (ok) submitList(adapter.currentList.filterNot { it.id == msg.id })
-                            else Toast.makeText(this, "删除失败", Toast.LENGTH_SHORT).show()
+                            if (ok) {
+                                allMessages = allMessages.filterNot { it.id == msg.id }
+                                applyFilter()
+                            } else {
+                                Toast.makeText(this, "删除失败", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
@@ -347,6 +522,12 @@ class MainActivity : AppCompatActivity() {
         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("gotify", text))
         Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        private const val ALL_APPS = -1L
+        private const val FETCH_LIMIT = 100
+        private const val STATE_SELECTED_APP = "selected_app_id"
     }
 
     private class MessageAdapter(
@@ -472,7 +653,6 @@ class MainActivity : AppCompatActivity() {
             holder.tvApp.text = if (msg.priority >= 8) "$appName · P${msg.priority}" else appName
             holder.tvTime.text = formatLocalTime(msg.date)
 
-            // 标题为空或与应用名完全相同时隐藏标题行，释放垂直空间
             if (msg.title.isBlank() || msg.title.equals(appName, ignoreCase = true)) {
                 holder.tvTitle.visibility = View.GONE
             } else {
