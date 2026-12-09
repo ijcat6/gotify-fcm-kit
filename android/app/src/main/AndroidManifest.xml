@@ -6,11 +6,13 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="Gotify FCM"
         android:supportsRtl="true"
         android:theme="@style/Theme.GotifyFcm"
         android:usesCleartextTraffic="true">
+
 
         <meta-data
             android:name="firebase_analytics_collection_deactivated"
