@@ -40,6 +40,11 @@ const (
 	maxWSMessage    = 2 << 20 // 2 MiB
 )
 
+var (
+	errInvalidToken = errors.New("invalid fcm_token")
+	errStoreFull    = errors.New("token store capacity reached")
+)
+
 type Config struct {
 	GotifyURL           string
 	GotifyClientToken   string
@@ -101,7 +106,7 @@ func (s *TokenStore) saveLocked() error {
 func (s *TokenStore) Add(token string) (bool, error) {
 	token = strings.TrimSpace(token)
 	if token == "" || len(token) > maxTokenLen {
-		return false, errors.New("invalid fcm_token")
+		return false, errInvalidToken
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -109,7 +114,7 @@ func (s *TokenStore) Add(token string) (bool, error) {
 		return false, nil
 	}
 	if len(s.tokens) >= maxStoredTokens {
-		return false, errors.New("token store capacity reached")
+		return false, errStoreFull
 	}
 	s.tokens[token] = struct{}{}
 	return true, s.saveLocked()
@@ -299,7 +304,7 @@ func (f *FCMClient) getAccessToken(ctx context.Context) (string, error) {
 		ExpiresIn   int    `json:"expires_in"`
 	}
 	if err := json.Unmarshal(body, &tr); err != nil || tr.AccessToken == "" {
-		return "", fmt.Errorf("invalid oauth2 response")
+		return "", errors.New("invalid oauth2 response")
 	}
 
 	ttl := time.Duration(tr.ExpiresIn) * time.Second
@@ -333,19 +338,16 @@ type fcmErrorResp struct {
 	} `json:"error"`
 }
 
-// sendToDevice 发送单条纯 data 静默唤醒包（遇到 401 自动刷新 OAuth2 令牌重试一次）
-func (f *FCMClient) sendToDevice(ctx context.Context, deviceToken string, msg GotifyMessage, androidPriority string) (unregistered bool, err error) {
+// sendToDevice 发送单条纯 data 静默唤醒包（带 collapse_key 折叠离线消息，401 自动刷新令牌重试）
+func (f *FCMClient) sendToDevice(ctx context.Context, deviceToken string, data map[string]string, androidPriority string) (unregistered bool, err error) {
 	payload, err := json.Marshal(map[string]any{
 		"message": map[string]any{
 			"token": deviceToken,
-			"data": map[string]string{
-				"type":       "gotify_wake",
-				"message_id": strconv.FormatUint(msg.ID, 10),
-				"appid":      strconv.FormatUint(msg.AppID, 10),
-				"priority":   strconv.Itoa(msg.Priority),
-			},
+			"data":  data,
 			"android": map[string]string{
-				"priority": androidPriority,
+				"priority":     androidPriority,
+				"collapse_key": "gotify_wake",
+				"ttl":          "86400s",
 			},
 		},
 	})
@@ -387,6 +389,9 @@ func (f *FCMClient) sendToDevice(ctx context.Context, deviceToken string, msg Go
 				if d.ErrorCode == "UNREGISTERED" {
 					return true, errors.New("UNREGISTERED")
 				}
+			}
+			if resp.StatusCode == http.StatusNotFound && errResp.Error.Status == "NOT_FOUND" {
+				return true, errors.New("NOT_FOUND")
 			}
 			if errResp.Error.Message != "" {
 				return false, fmt.Errorf("HTTP %d (%s): %s", resp.StatusCode, errResp.Error.Status, errResp.Error.Message)
@@ -479,12 +484,19 @@ func (d *WakeDispatcher) dispatch(ctx context.Context, msg GotifyMessage, count 
 		androidPriority = "HIGH"
 	}
 
-	sendCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
+	data := map[string]string{
+		"type":       "gotify_wake",
+		"message_id": strconv.FormatUint(msg.ID, 10),
+		"appid":      strconv.FormatUint(msg.AppID, 10),
+		"priority":   strconv.Itoa(msg.Priority),
+	}
 
 	var okCount, failCount int
 	for i, token := range tokens {
-		unregistered, err := d.fcm.sendToDevice(sendCtx, token, msg, androidPriority)
+		sendCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		unregistered, err := d.fcm.sendToDevice(sendCtx, token, data, androidPriority)
+		cancel()
+
 		if err == nil {
 			okCount++
 			continue
@@ -526,6 +538,17 @@ func buildStreamURL(rawURL string) (string, error) {
 	return u.String(), nil
 }
 
+func waitBackoff(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func runStreamLoop(ctx context.Context, cfg Config, dispatcher *WakeDispatcher, connected *atomic.Bool) {
 	wsURL, err := buildStreamURL(cfg.GotifyURL)
 	if err != nil {
@@ -554,11 +577,7 @@ func runStreamLoop(ctx context.Context, cfg Config, dispatcher *WakeDispatcher, 
 				return
 			}
 			log.Printf("[ws] connect failed: %v (retry in %s)", err, backoff)
-			timer := time.NewTimer(backoff)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
+			if !waitBackoff(ctx, backoff) {
 				return
 			}
 			if backoff < 30*time.Second {
@@ -626,9 +645,17 @@ func runStreamLoop(ctx context.Context, cfg Config, dispatcher *WakeDispatcher, 
 		_ = conn.Close()
 		pingWG.Wait()
 
-		// 仅当连接稳定维持超过 10 秒才重置退避，防止服务端秒断导致高频死循环重连
+		if ctx.Err() != nil {
+			return
+		}
 		if time.Since(connStart) > 10*time.Second {
 			backoff = 2 * time.Second
+		}
+		if !waitBackoff(ctx, backoff) {
+			return
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
 		}
 	}
 }
@@ -704,14 +731,23 @@ func main() {
 		if register {
 			added, err := store.Add(req.FCMToken)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
+				if errors.Is(err, errInvalidToken) || errors.Is(err, errStoreFull) {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+				} else {
+					log.Printf("[store] save error: %v", err)
+					http.Error(w, "failed to persist token", http.StatusInternalServerError)
+				}
 				return
 			}
 			if added {
 				log.Printf("[http] registered new FCM token (total=%d)", store.Count())
 			}
 		} else if req.FCMToken != "" {
-			_ = store.Remove(req.FCMToken)
+			if err := store.Remove(req.FCMToken); err != nil {
+				log.Printf("[store] remove error: %v", err)
+				http.Error(w, "failed to remove token", http.StatusInternalServerError)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}

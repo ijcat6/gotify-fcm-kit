@@ -27,9 +27,12 @@ class Prefs(context: Context) {
         get() = sp.getString("synced_fcm_token", "") ?: ""
         set(value) = sp.edit().putString("synced_fcm_token", value).apply()
 
+    // 使用 commit() 同步落盘，避免后台 FCM 进程立即被系统回收导致游标丢失、重复弹窗
     var lastMessageId: Long
         get() = sp.getLong("last_message_id", 0L)
-        set(value) = sp.edit().putLong("last_message_id", value).apply()
+        set(value) {
+            sp.edit().putLong("last_message_id", value).commit()
+        }
 
     var themeMode: Int
         get() = sp.getInt("theme_mode", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)

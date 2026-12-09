@@ -6,11 +6,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.text.TextUtils
 import android.text.util.Linkify
 import android.view.Gravity
@@ -28,6 +30,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -69,6 +72,13 @@ class MainActivity : AppCompatActivity() {
         selectedAppId = savedInstanceState?.getLong(STATE_SELECTED_APP, ALL_APPS) ?: ALL_APPS
         Notifier.ensureChannels(this)
         Notifier.ensureLocalCache(prefs)
+
+        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !isNight
+            isAppearanceLightNavigationBars = !isNight
+        }
 
         val bgPage = ContextCompat.getColor(this, R.color.bg_page)
         val bgToolbar = ContextCompat.getColor(this, R.color.bg_toolbar)
@@ -184,8 +194,9 @@ class MainActivity : AppCompatActivity() {
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            toolbar.setPadding(0, bars.top, 0, 0)
-            recycler.setPadding(0, (6 * dp).toInt(), 0, bars.bottom + (12 * dp).toInt())
+            toolbar.setPadding(bars.left, bars.top, bars.right, 0)
+            filterBar.setPadding(bars.left, 0, bars.right, 0)
+            recycler.setPadding(bars.left, (6 * dp).toInt(), bars.right, bars.bottom + (12 * dp).toInt())
             insets
         }
 
@@ -369,6 +380,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadMessages(refreshApps: Boolean) {
+        if (!prefs.isConfigured()) {
+            swipeRefresh.isRefreshing = false
+            showConfigDialog()
+            return
+        }
         swipeRefresh.isRefreshing = true
         GotifyApi.io.execute {
             try {
@@ -449,20 +465,27 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
         }
+        val uriInputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_VARIATION_URI or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+
         val etGotify = EditText(this).apply {
             hint = "Gotify 地址 (如 https://gotify.example.com)"
             setText(prefs.gotifyUrl)
             isSingleLine = true
+            inputType = uriInputType
         }
         val etToken = EditText(this).apply {
             hint = "Gotify Client Token (以 C 开头)"
             setText(prefs.clientToken)
             isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
         val etBridge = EditText(this).apply {
             hint = "Bridge 地址 (如 https://gotify.example.com/fcm-bridge)"
             setText(prefs.bridgeUrl)
             isSingleLine = true
+            inputType = uriInputType
         }
         box.addView(etGotify)
         box.addView(etToken)
@@ -539,7 +562,7 @@ class MainActivity : AppCompatActivity() {
 
         class VH(
             val card: LinearLayout,
-            val bar: View,
+            val barBg: GradientDrawable,
             val tvApp: TextView,
             val tvTime: TextView,
             val tvTitle: TextView,
@@ -574,7 +597,12 @@ class MainActivity : AppCompatActivity() {
                 setPadding((10 * dp).toInt(), (9 * dp).toInt(), (12 * dp).toInt(), (9 * dp).toInt())
             }
 
+            val barBg = GradientDrawable().apply {
+                cornerRadius = 2 * dp
+            }
+
             val bar = View(ctx).apply {
+                background = barBg
                 layoutParams = LinearLayout.LayoutParams(
                     (3.5f * dp).toInt(),
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -632,13 +660,12 @@ class MainActivity : AppCompatActivity() {
             content.addView(tvBody)
             card.addView(bar)
             card.addView(content)
-            return VH(card, bar, tvApp, tvTime, tvTitle, tvBody)
+            return VH(card, barBg, tvApp, tvTime, tvTitle, tvBody)
         }
 
         override fun onBindViewHolder(holder: VH, position: Int) {
             val msg = getItem(position)
             val ctx = holder.card.context
-            val dp = ctx.resources.displayMetrics.density
 
             val prioColorRes = when {
                 msg.priority >= 8 -> R.color.prio_high
@@ -646,10 +673,7 @@ class MainActivity : AppCompatActivity() {
                 msg.priority >= 1 -> R.color.prio_low
                 else -> R.color.prio_min
             }
-            holder.bar.background = GradientDrawable().apply {
-                setColor(ContextCompat.getColor(ctx, prioColorRes))
-                cornerRadius = 2 * dp
-            }
+            holder.barBg.setColor(ContextCompat.getColor(ctx, prioColorRes))
 
             val appName = Notifier.getAppName(msg.appId).ifBlank { "App #${msg.appId}" }
             holder.tvApp.text = if (msg.priority >= 8) "$appName · P${msg.priority}" else appName
@@ -663,7 +687,12 @@ class MainActivity : AppCompatActivity() {
             }
 
             holder.tvBody.text = msg.message
-            Linkify.addLinks(holder.tvBody, Linkify.WEB_URLS)
+            holder.tvBody.movementMethod = null
+            holder.tvBody.isClickable = false
+            holder.tvBody.isLongClickable = false
+            if (Linkify.addLinks(holder.tvBody, Linkify.WEB_URLS)) {
+                holder.tvBody.isFocusable = false
+            }
 
             holder.card.setOnClickListener { onClick(msg) }
             holder.card.setOnLongClickListener {

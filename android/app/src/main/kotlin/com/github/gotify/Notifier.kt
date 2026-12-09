@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import java.util.concurrent.ConcurrentHashMap
 
 object Notifier {
@@ -24,6 +25,8 @@ object Notifier {
     private const val CH_DEFAULT = "gotify_p_default"
     private const val CH_HIGH = "gotify_p_high"
     private const val GROUP_KEY = "com.github.gotify.MESSAGES"
+    private const val BATCH_ID = -100
+    private const val SUMMARY_ID = -101
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -43,6 +46,11 @@ object Notifier {
         priority <= 7 -> CH_DEFAULT
         else -> CH_HIGH
     }
+
+    private fun mainIntent(context: Context): Intent =
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
 
     fun ensureLocalCache(prefs: Prefs) {
         if (!cacheLoaded) {
@@ -79,39 +87,43 @@ object Notifier {
             prefs.lastMessageId = maxId
         }
 
-        // 仅当遇到本地缓存中不存在的新应用 ID 时才联网拉取应用表，冷启动常规省掉 1 次 HTTPS 请求
         if (toShow.any { it.appId > 0L && !appNameCache.containsKey(it.appId) }) {
             runCatching { updateAppNames(prefs, GotifyApi.fetchAppNames(prefs)) }
         }
 
-        // 若主界面正在前台显示，直接内存更新列表并跳过重复弹窗
         onMessagesArrived?.let { callback ->
             callback(toShow)
             return
         }
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val accentColor = ContextCompat.getColor(context, R.color.accent)
+
         if (toShow.size > 5) {
             val maxPrio = toShow.maxOf { it.priority }
             val pi = PendingIntent.getActivity(
-                context, 0, Intent(context, MainActivity::class.java),
+                context, BATCH_ID, mainIntent(context),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val n = NotificationCompat.Builder(context, channelForPriority(maxPrio))
                 .setSmallIcon(R.drawable.ic_notification)
+                .setColor(accentColor)
                 .setContentTitle("收到 ${toShow.size} 条新消息")
                 .setContentText(toShow.last().title.ifBlank { toShow.last().message })
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .build()
-            nm.notify(-100, n)
+            nm.notify(BATCH_ID, n)
             return
         }
 
+        var highestPrio = 0
         toShow.forEach { msg ->
+            if (msg.priority > highestPrio) highestPrio = msg.priority
+
             val targetIntent = msg.clickUrl?.let { raw ->
                 runCatching { Intent(Intent.ACTION_VIEW, Uri.parse(raw)) }.getOrNull()
-            } ?: Intent(context, MainActivity::class.java)
+            } ?: mainIntent(context)
 
             val pi = PendingIntent.getActivity(
                 context, msg.id.toInt(), targetIntent,
@@ -120,6 +132,7 @@ object Notifier {
             val appName = appNameCache[msg.appId]
             val builder = NotificationCompat.Builder(context, channelForPriority(msg.priority))
                 .setSmallIcon(R.drawable.ic_notification)
+                .setColor(accentColor)
                 .setContentTitle(msg.title.ifBlank { appName ?: "Gotify" })
                 .setContentText(msg.message)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(msg.message))
@@ -132,5 +145,22 @@ object Notifier {
             }
             nm.notify(msg.id.toInt(), builder.build())
         }
+
+        // 补发无声分组摘要，确保多条通知在通知栏中整齐折叠且不重复响铃
+        val summaryPi = PendingIntent.getActivity(
+            context, SUMMARY_ID, mainIntent(context),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val summary = NotificationCompat.Builder(context, channelForPriority(highestPrio))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(accentColor)
+            .setContentTitle("Gotify")
+            .setGroup(GROUP_KEY)
+            .setGroupSummary(true)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setAutoCancel(true)
+            .setContentIntent(summaryPi)
+            .build()
+        nm.notify(SUMMARY_ID, summary)
     }
 }
