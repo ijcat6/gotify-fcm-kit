@@ -137,8 +137,6 @@ gotify-fcm-kit/
 
 #### 1. 放置文件与配置环境
 
-Bash
-
 ```
 sudo useradd -r -s /usr/sbin/nologin gotify-bridge
 sudo mkdir -p /opt/gotify-fcm-bridge
@@ -161,7 +159,6 @@ TOKENS_FILE=/opt/gotify-fcm-bridge/fcm_tokens.json
 
 设置最小权限（Fedora / RHEL 等开启 SELinux 的发行版需同步设置文件标签）：
 
-Bash
 
 ```
 sudo chown -R gotify-bridge:gotify-bridge /opt/gotify-fcm-bridge
@@ -178,7 +175,6 @@ sudo setsebool -P httpd_can_network_connect 1
 
 示例创建 `/etc/systemd/system/gotify-fcm-bridge.service`：
 
-Ini, TOML
 
 ```
 [Unit]
@@ -212,8 +208,6 @@ WantedBy=multi-user.target
 
 启动并验证：
 
-Bash
-
 ```
 sudo systemctl daemon-reload
 sudo systemctl enable --now gotify-fcm-bridge
@@ -225,13 +219,11 @@ curl -s [http://127.0.0.1:1234/health](http://127.0.0.1:1234/health)
 
 在你的 Gotify 域名配置块中使用 `handle_path` 剥离 `/fcm-bridge` 前缀：
 
-代码段
 
 ```
     handle_path /fcm-bridge/* {
         reverse_proxy 127.0.0.1:1234
     }
-
 ```
 
 执行 `sudo systemctl reload caddy`，访问 `https://gotify.example.com/fcm-bridge/health` 返回 `{"status":"ok",...}` 即配置完成。
