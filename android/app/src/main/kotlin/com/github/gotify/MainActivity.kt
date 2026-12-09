@@ -4,9 +4,11 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -29,6 +31,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -73,8 +76,7 @@ class MainActivity : AppCompatActivity() {
         Notifier.ensureChannels(this)
         Notifier.ensureLocalCache(prefs)
 
-        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+        val isNight = isNightMode(this)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = !isNight
             isAppearanceLightNavigationBars = !isNight
@@ -337,24 +339,42 @@ class MainActivity : AppCompatActivity() {
         val dp = resources.displayMetrics.density
         val radius = 14 * dp
         val strokeWidth = (1 * dp).toInt().coerceAtLeast(1)
-        val accent = ContextCompat.getColor(this, R.color.accent)
-        val selectedText = ContextCompat.getColor(this, R.color.bg_toolbar)
+        val isNight = isNightMode(this)
+
         val bgSurface = ContextCompat.getColor(this, R.color.bg_surface)
         val strokeCard = ContextCompat.getColor(this, R.color.stroke_card)
+        val textPrimary = ContextCompat.getColor(this, R.color.text_primary)
         val textSecondary = ContextCompat.getColor(this, R.color.text_secondary)
+        val selectedOnColor = if (isNight) 0xFF0B0D0F.toInt() else Color.WHITE
 
         for (i in 0 until filterContainer.childCount) {
             val chip = filterContainer.getChildAt(i) as? TextView ?: continue
-            val selected = chip.tag == selectedAppId
+            val appId = chip.tag as? Long ?: ALL_APPS
+            val selected = appId == selectedAppId
             chip.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
-            chip.setTextColor(if (selected) selectedText else textSecondary)
-            chip.background = GradientDrawable().apply {
-                cornerRadius = radius
-                if (selected) {
-                    setColor(accent)
-                } else {
-                    setColor(bgSurface)
-                    setStroke(strokeWidth, strokeCard)
+
+            if (appId == ALL_APPS) {
+                chip.setTextColor(if (selected) selectedOnColor else textSecondary)
+                chip.background = GradientDrawable().apply {
+                    cornerRadius = radius
+                    if (selected) {
+                        setColor(textPrimary)
+                    } else {
+                        setColor(bgSurface)
+                        setStroke(strokeWidth, strokeCard)
+                    }
+                }
+            } else {
+                val baseColor = appColor(this, appId)
+                chip.setTextColor(if (selected) selectedOnColor else baseColor)
+                chip.background = GradientDrawable().apply {
+                    cornerRadius = radius
+                    if (selected) {
+                        setColor(baseColor)
+                    } else {
+                        setColor(ColorUtils.setAlphaComponent(baseColor, if (isNight) 38 else 24))
+                        setStroke(strokeWidth, ColorUtils.setAlphaComponent(baseColor, if (isNight) 120 else 110))
+                    }
                 }
             }
         }
@@ -553,6 +573,38 @@ class MainActivity : AppCompatActivity() {
         private const val ALL_APPS = -1L
         private const val FETCH_LIMIT = 100
         private const val STATE_SELECTED_APP = "selected_app_id"
+
+        // 8 组浅色 / OLED 深色专属调色板，按 appId 稳定映射
+        private val PALETTE_LIGHT = intArrayOf(
+            0xFF2563EB.toInt(), // 蓝
+            0xFF059669.toInt(), // 绿
+            0xFFD97706.toInt(), // 琥珀
+            0xFF7C3AED.toInt(), // 紫
+            0xFFDB2777.toInt(), // 玫红
+            0xFF0891B2.toInt(), // 青
+            0xFFDC2626.toInt(), // 红
+            0xFF4F46E5.toInt()  // 靛蓝
+        )
+        private val PALETTE_DARK = intArrayOf(
+            0xFF60A5FA.toInt(), // 浅蓝
+            0xFF34D399.toInt(), // 浅绿
+            0xFFFBBF24.toInt(), // 亮琥珀
+            0xFFA78BFA.toInt(), // 浅紫
+            0xFFF472B6.toInt(), // 浅玫红
+            0xFF22D3EE.toInt(), // 浅青
+            0xFFF87171.toInt(), // 浅红
+            0xFF818CF8.toInt()  // 浅靛蓝
+        )
+
+        private fun isNightMode(context: Context): Boolean =
+            (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+
+        internal fun appColor(context: Context, appId: Long): Int {
+            val palette = if (isNightMode(context)) PALETTE_DARK else PALETTE_LIGHT
+            val idx = ((appId % palette.size).toInt() + palette.size) % palette.size
+            return palette[idx]
+        }
     }
 
     private class MessageAdapter(
@@ -577,7 +629,6 @@ class MainActivity : AppCompatActivity() {
             val textPrimary = ContextCompat.getColor(ctx, R.color.text_primary)
             val textSecondary = ContextCompat.getColor(ctx, R.color.text_secondary)
             val textMeta = ContextCompat.getColor(ctx, R.color.text_meta)
-            val accent = ContextCompat.getColor(ctx, R.color.accent)
 
             val cardBg = GradientDrawable().apply {
                 setColor(surface)
@@ -624,7 +675,6 @@ class MainActivity : AppCompatActivity() {
             val tvApp = TextView(ctx).apply {
                 textSize = 12f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(accent)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -676,6 +726,7 @@ class MainActivity : AppCompatActivity() {
             holder.barBg.setColor(ContextCompat.getColor(ctx, prioColorRes))
 
             val appName = Notifier.getAppName(msg.appId).ifBlank { "App #${msg.appId}" }
+            holder.tvApp.setTextColor(MainActivity.appColor(ctx, msg.appId))
             holder.tvApp.text = if (msg.priority >= 8) "$appName · P${msg.priority}" else appName
             holder.tvTime.text = formatLocalTime(msg.date)
 
