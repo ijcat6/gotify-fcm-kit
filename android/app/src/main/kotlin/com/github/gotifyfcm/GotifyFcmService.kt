@@ -1,4 +1,4 @@
-package com.github.gotify
+package com.github.gotifyfcm
 
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage

@@ -1,4 +1,4 @@
-package com.github.gotify
+package com.github.gotifyfcm
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -24,7 +24,7 @@ object Notifier {
     private const val CH_LOW = "gotify_p_low"
     private const val CH_DEFAULT = "gotify_p_default"
     private const val CH_HIGH = "gotify_p_high"
-    private const val GROUP_KEY = "com.github.gotify.MESSAGES"
+    private const val GROUP_KEY = "com.github.gotifyfcm.MESSAGES"
     private const val BATCH_ID = -100
     private const val SUMMARY_ID = -101
 

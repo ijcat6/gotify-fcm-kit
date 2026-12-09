@@ -1,4 +1,4 @@
-package com.github.gotify
+package com.github.gotifyfcm
 
 import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull

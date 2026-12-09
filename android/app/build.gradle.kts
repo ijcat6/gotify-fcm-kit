@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.github.gotify"
+    namespace = "com.github.gotifyfcm"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.github.gotify"
+        applicationId = "com.github.gotifyfcm"
         minSdk = 26
         targetSdk = 35
         versionCode = 3

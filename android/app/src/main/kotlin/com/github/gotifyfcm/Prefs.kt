@@ -1,4 +1,4 @@
-package com.github.gotify
+package com.github.gotifyfcm
 
 import android.content.Context
 import androidx.appcompat.app.AppCompatDelegate

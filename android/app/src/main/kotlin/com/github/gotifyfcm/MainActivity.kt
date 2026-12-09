@@ -1,4 +1,4 @@
-package com.github.gotify
+package com.github.gotifyfcm
 
 import android.Manifest
 import android.app.NotificationManager
