@@ -147,9 +147,8 @@ sudo cp firebase-adminsdk.json /opt/gotify-fcm-bridge/
 sudo cp bridge/bridge.env.example /opt/gotify-fcm-bridge/bridge.env
 ```
 
-编辑 `/opt/gotify-fcm-bridge/bridge.env`，填入你的 Gotify 地址和以 **`C` 开头** 的 Client Token（在 Gotify 网页端 **Clients** 页面创建，**不要填 `A` 开头的 App Token**）：
+编辑 `/opt/gotify-fcm-bridge/bridge.env`，填入你的Gotify地址和ClientToken,不是APP Token
 
-代码段
 
 ```
 GOTIFY_URL=http://127.0.0.1:8833
@@ -157,6 +156,7 @@ GOTIFY_CLIENT_TOKEN=Cxxxxxxxxxxxxxx
 FIREBASE_CREDENTIALS=/opt/gotify-fcm-bridge/firebase-adminsdk.json
 LISTEN_ADDR=127.0.0.1:1234
 TOKENS_FILE=/opt/gotify-fcm-bridge/fcm_tokens.json
+
 ```
 
 设置最小权限（Fedora / RHEL 等开启 SELinux 的发行版需同步设置文件标签）：
@@ -228,15 +228,10 @@ curl -s [http://127.0.0.1:1234/health](http://127.0.0.1:1234/health)
 代码段
 
 ```
-gotify.example.com {
     handle_path /fcm-bridge/* {
         reverse_proxy 127.0.0.1:1234
     }
 
-    handle {
-        reverse_proxy 127.0.0.1:1233
-    }
-}
 ```
 
 执行 `sudo systemctl reload caddy`，访问 `https://gotify.example.com/fcm-bridge/health` 返回 `{"status":"ok",...}` 即配置完成。
