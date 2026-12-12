@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: Prefs
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var recycler: RecyclerView
+    private lateinit var layoutManager: LinearLayoutManager
     private lateinit var emptyView: TextView
     private lateinit var filterBar: HorizontalScrollView
     private lateinit var filterContainer: LinearLayout
@@ -149,8 +150,9 @@ class MainActivity : AppCompatActivity() {
             onLongClick = { msg -> showItemActions(msg) }
         )
 
+        layoutManager = LinearLayoutManager(this@MainActivity)
         recycler = RecyclerView(this).apply {
-            layoutManager = LinearLayoutManager(this@MainActivity)
+            layoutManager = this@MainActivity.layoutManager
             adapter = this@MainActivity.adapter
             setHasFixedSize(true)
             clipToPadding = false
@@ -228,11 +230,13 @@ class MainActivity : AppCompatActivity() {
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
         Notifier.onMessagesArrived = { incoming ->
             runOnUiSafe {
+                val wasAtTop = !recycler.canScrollVertically(-1) ||
+                    layoutManager.findFirstVisibleItemPosition() <= 1
                 allMessages = (incoming.reversed() + allMessages)
                     .distinctBy { it.id }
                     .take(FETCH_LIMIT)
                 rebuildFilterBar()
-                applyFilter()
+                applyFilter(scrollToTop = wasAtTop)
             }
         }
         if (prefs.isConfigured()) {
@@ -388,7 +392,7 @@ class MainActivity : AppCompatActivity() {
         }
         adapter.submitList(filtered) {
             if (scrollToTop && filtered.isNotEmpty()) {
-                recycler.scrollToPosition(0)
+                layoutManager.scrollToPositionWithOffset(0, 0)
             }
         }
         emptyView.text = if (selectedAppId == ALL_APPS) {
@@ -399,7 +403,7 @@ class MainActivity : AppCompatActivity() {
         emptyView.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
     }
 
-    private fun loadMessages(refreshApps: Boolean) {
+    private fun loadMessages(refreshApps: Boolean, scrollToTop: Boolean = true) {
         if (!prefs.isConfigured()) {
             swipeRefresh.isRefreshing = false
             showConfigDialog()
@@ -420,7 +424,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiSafe {
                     allMessages = list
                     rebuildFilterBar()
-                    applyFilter()
+                    applyFilter(scrollToTop = scrollToTop)
                     swipeRefresh.isRefreshing = false
                 }
             } catch (e: Exception) {
